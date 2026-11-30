@@ -109,10 +109,7 @@ actor NAIPImageryClient {
     /// One RGB map tile of the newest NAIP imagery around it, or nil where there is none.
     /// Tiles are placed by NAD83 coordinates; see `NAD83`.
     func mapTile(zoom: Int, x: Int, y: Int) async throws -> CGImage? {
-        let size = CGFloat(WebMercator.tileSize)
-        let northWest = WebMercator.coordinate(forPixel: CGPoint(x: CGFloat(x) * size, y: CGFloat(y) * size), zoom: zoom)
-        let southEast = WebMercator.coordinate(forPixel: CGPoint(x: CGFloat(x + 1) * size, y: CGFloat(y + 1) * size), zoom: zoom)
-        let box = BoundingBox(south: southEast.lat, west: northWest.lon, north: northWest.lat, east: southEast.lon)
+        let box = Self.tileBox(zoom: zoom, x: x, y: y)
         let imagery: Imagery
         do {
             imagery = try await self.imagery(for: box)
@@ -120,6 +117,80 @@ actor NAIPImageryClient {
             return nil
         }
         return try await tileImage(TileKey(x: x, y: y), zoom: zoom, imagery: imagery, bands: .rgb)
+    }
+
+    /// The area a map tile covers.
+    static func tileBox(zoom: Int, x: Int, y: Int) -> BoundingBox {
+        let size = CGFloat(WebMercator.tileSize)
+        let northWest = WebMercator.coordinate(forPixel: CGPoint(x: CGFloat(x) * size, y: CGFloat(y) * size), zoom: zoom)
+        let southEast = WebMercator.coordinate(forPixel: CGPoint(x: CGFloat(x + 1) * size, y: CGFloat(y + 1) * size), zoom: zoom)
+        return BoundingBox(south: southEast.lat, west: northWest.lon, north: northWest.lat, east: southEast.lon)
+    }
+
+    // MARK: - Metadata
+
+    /// One NAIP image: a quarter of a USGS quadrangle, flown on one day.
+    struct Scene: Equatable {
+        let id: String
+        /// The day it was flown, as `yyyy-MM-dd`.
+        let date: String
+        let year: Int
+        /// The size of one pixel, in meters.
+        let gsd: Double
+        let box: BoundingBox
+    }
+
+    /// The metadata of each map tile, in the order given: the images of the year the map shows
+    /// that the tile lies on. A tile on the edge of two images has both of their dates. A tile
+    /// with no NAIP imagery has none.
+    func metadata(for keys: [MapTileKey]) async throws -> [TileMetadata] {
+        // The year each tile is drawn from. Tiles the map has drawn are already registered.
+        var years: [MapTileKey: Int] = [:]
+        for key in keys {
+            do {
+                years[key] = try await imagery(for: key.box).year
+            } catch NAIPError.noCoverage {
+                continue
+            }
+        }
+        guard let firstYear = years.values.min(), let lastYear = years.values.max(),
+              let area = keys.filter({ years[$0] != nil }).map(\.box).reduce(nil, { $0?.union($1) ?? $1 }) else {
+            return keys.map { TileMetadata(key: $0) }
+        }
+        let data = try await send(Self.buildSearchRequest(for: area, years: firstYear...lastYear))
+        let scenes = try Self.parseScenes(data: data)
+        return keys.map { key in
+            let box = key.box
+            let matches = scenes.filter { $0.year == years[key] && $0.box.intersects(box) }
+            guard !matches.isEmpty else { return TileMetadata(key: key) }
+            return TileMetadata(
+                key: key,
+                captureDates: Set(matches.map(\.date)).sorted(),
+                source: "USDA NAIP",
+                resolutionMeters: matches.map(\.gsd).max(),
+                accuracyMeters: nil
+            )
+        }
+    }
+
+    /// The images in a STAC search response. Ones without a date or an area are left out.
+    static func parseScenes(data: Data) throws -> [Scene] {
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let features = json["features"] as? [[String: Any]] else { throw NAIPError.badResponse }
+        return features.compactMap { feature in
+            guard let id = feature["id"] as? String,
+                  let bbox = feature["bbox"] as? [Double], bbox.count >= 4,
+                  let properties = feature["properties"] as? [String: Any],
+                  let datetime = properties["datetime"] as? String, datetime.count >= 10,
+                  let year = Int(datetime.prefix(4)) else { return nil }
+            return Scene(
+                id: id,
+                date: String(datetime.prefix(10)),
+                year: year,
+                gsd: (properties["gsd"] as? Double) ?? 1.0,
+                box: BoundingBox(south: bbox[1], west: bbox[0], north: bbox[3], east: bbox[2])
+            )
+        }
     }
 
     // MARK: - Imagery Lookup
@@ -162,15 +233,19 @@ actor NAIPImageryClient {
         return Imagery(searchID: searchID, year: newest.year, gsd: newest.gsd, box: padded)
     }
 
-    static func buildSearchRequest(for box: BoundingBox) -> URLRequest {
+    /// A search for the images on the box. `years` limits it to images flown in those years.
+    static func buildSearchRequest(for box: BoundingBox, years: ClosedRange<Int>? = nil) -> URLRequest {
         var request = URLRequest(url: searchURL)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "collections": ["naip"],
             "bbox": [box.west, box.south, box.east, box.north],
             "limit": 100,
         ]
+        if let years {
+            body["datetime"] = "\(years.lowerBound)-01-01T00:00:00Z/\(years.upperBound)-12-31T23:59:59Z"
+        }
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
         return request
     }
@@ -340,6 +415,11 @@ extension OverpassAPIClient.BoundingBox: Equatable {
             north: center.lat + latDelta,
             east: center.lon + lonDelta
         )
+    }
+
+    /// Whether the two boxes share any area.
+    func intersects(_ other: Self) -> Bool {
+        other.south < north && other.north > south && other.west < east && other.east > west
     }
 
     func union(_ other: Self) -> Self {

@@ -17,6 +17,8 @@ struct TileMapView<Content: View>: View {
     @State private var lastTranslation: CGSize = .zero
     @State private var magnifyStartZoom: Double?
     @State private var scrollMonitor: Any?
+    @State private var tileInfo: TileInfoRequest?
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -43,11 +45,14 @@ struct TileMapView<Content: View>: View {
         .onAppear(perform: installScrollMonitor)
         .onDisappear(perform: removeScrollMonitor)
         .overlay(alignment: .bottomTrailing) {
-            VStack(alignment: .trailing, spacing: 6) {
-                zoomButtons
+            VStack(alignment: .trailing, spacing: 10) {
+                mapControls
                 attribution
             }
             .padding(8)
+        }
+        .sheet(item: $tileInfo) { request in
+            TileInfoSheet(request: request, naip: loader.naip)
         }
     }
 
@@ -106,28 +111,50 @@ struct TileMapView<Content: View>: View {
 
     // MARK: - Controls
 
-    private var zoomButtons: some View {
-        // Plain buttons only take clicks on drawn pixels, so the thin minus sign needs a
-        // content shape to be clickable across the whole button.
-        VStack(spacing: 0) {
-            Button {
-                camera.zoomIn()
-            } label: {
-                Image(systemName: "plus")
-                    .frame(width: 24, height: 24)
-                    .contentShape(Rectangle())
-            }
-            Divider().frame(width: 24)
-            Button {
-                camera.zoomOut()
-            } label: {
-                Image(systemName: "minus")
-                    .frame(width: 24, height: 24)
-                    .contentShape(Rectangle())
+    /// Width of a control, and height of each button in it.
+    private static var controlSize: CGFloat { 40 }
+
+    /// The round glass controls of the macOS Maps app: tile info, then zoom in and out.
+    private var mapControls: some View {
+        GlassEffectContainer(spacing: 8) {
+            VStack(spacing: 8) {
+                controlButton("info", help: "Show the metadata of the tiles in view") {
+                    tileInfo = TileInfoRequest(layer: layer, keys: tilesInView)
+                }
+                .glassEffect(.regular.interactive(), in: .circle)
+
+                VStack(spacing: 0) {
+                    controlButton("plus", help: "Zoom in") { camera.zoomIn() }
+                    controlButton("minus", help: "Zoom out") { camera.zoomOut() }
+                }
+                .glassEffect(.regular.interactive(), in: .capsule)
             }
         }
         .buttonStyle(.plain)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    /// Plain buttons only take clicks on drawn pixels, so the thin minus sign needs a content
+    /// shape to be clickable across the whole button.
+    private func controlButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 17, weight: .medium))
+                .frame(width: Self.controlSize, height: Self.controlSize)
+                .contentShape(Rectangle())
+        }
+        .help(help)
+        .accessibilityLabel(help)
+    }
+
+    /// The tiles the map is drawing now, top row first.
+    private var tilesInView: [MapTileKey] {
+        let plan = TilePlan(
+            projection: camera.projection,
+            layer: layer,
+            displayScale: displayScale,
+            shift: TilePlan.datumShift(layer: layer, camera: camera)
+        )
+        return plan.tiles.map(\.key).sorted { ($0.y, $0.x) < ($1.y, $1.x) }
     }
 
     private var attribution: some View {
@@ -153,7 +180,7 @@ private struct TileLayerView: View {
     private static let fallbackLevels = 6
 
     var body: some View {
-        let plan = TilePlan(projection: camera.projection, layer: layer, displayScale: displayScale, shift: datumShift)
+        let plan = TilePlan(projection: camera.projection, layer: layer, displayScale: displayScale, shift: TilePlan.datumShift(layer: layer, camera: camera))
         // Redraw when a tile arrives.
         let _ = loader.revision
         let wanted = wantedKeys(plan)
@@ -174,17 +201,6 @@ private struct TileLayerView: View {
             }
         }
         .allowsHitTesting(false)
-    }
-
-    /// NAIP tiles are placed by NAD83 coordinates. This moves them onto WGS84; see `NAD83`.
-    private var datumShift: CGSize {
-        guard layer == .naip else { return .zero }
-        let center = camera.center
-        let offset = NAD83.offset(near: center)
-        let projection = camera.projection
-        let wgs84 = projection.point(for: center)
-        let nad83 = projection.point(for: Coordinate(lat: center.lat + offset.latitude, lon: center.lon + offset.longitude))
-        return CGSize(width: wgs84.x - nad83.x, height: wgs84.y - nad83.y)
     }
 
     /// Visible tiles that are not loaded, then the stand-ins for those the server lacks.
@@ -249,6 +265,19 @@ struct TilePlan {
 
     let tileZoom: Int
     let tiles: [Tile]
+
+    /// NAIP tiles are placed by NAD83 coordinates. This is how far to move them onto WGS84; see
+    /// `NAD83`. Zero for other layers.
+    @MainActor
+    static func datumShift(layer: ImageryLayer, camera: MapCamera) -> CGSize {
+        guard layer == .naip else { return .zero }
+        let center = camera.center
+        let offset = NAD83.offset(near: center)
+        let projection = camera.projection
+        let wgs84 = projection.point(for: center)
+        let nad83 = projection.point(for: Coordinate(lat: center.lat + offset.latitude, lon: center.lon + offset.longitude))
+        return CGSize(width: wgs84.x - nad83.x, height: wgs84.y - nad83.y)
+    }
 
     /// `displayScale` picks sharper tiles on Retina screens. `shift` moves every tile.
     init(projection: MapProjection, layer: ImageryLayer, displayScale: CGFloat, shift: CGSize) {

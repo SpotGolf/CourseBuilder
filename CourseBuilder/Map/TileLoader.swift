@@ -35,7 +35,8 @@ final class TileLoader {
     @ObservationIgnored private var inFlight: Set<MapTileKey> = []
     @ObservationIgnored private var queue: [MapTileKey] = []
     @ObservationIgnored private let session: URLSession
-    @ObservationIgnored private let naip: NAIPImageryClient
+    /// Also used to look up the metadata of NAIP tiles, so it shares what the map registered.
+    @ObservationIgnored let naip: NAIPImageryClient
 
     init(naip: NAIPImageryClient = NAIPImageryClient()) {
         self.naip = naip

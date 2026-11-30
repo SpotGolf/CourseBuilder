@@ -280,6 +280,28 @@ struct CourseIntegrity {
         return true
     }
 
+    /// The names of the nines of a standard 18-hole course, in order. SpotGolf relies on them.
+    static let fixedSubCourseNames = ["Front", "Back"]
+
+    /// Whether the course is a standard 18-hole course: two sub-courses of nine holes each. Its
+    /// sub-courses are always named ``fixedSubCourseNames`` and must not be renamed.
+    static func hasFixedSubCourseNames(_ course: Course) -> Bool {
+        course.subCourses.count == 2 && course.subCourses.allSatisfy { $0.holes.count == 9 }
+    }
+
+    /// Names the nines of a standard 18-hole course "Front" and "Back". Other courses are left as
+    /// they are.
+    ///
+    /// - Returns: Whether a name was changed.
+    @discardableResult
+    static func fixSubCourseNames(in course: inout Course) -> Bool {
+        guard hasFixedSubCourseNames(course), course.subCourses.map(\.name) != fixedSubCourseNames else { return false }
+        for (index, name) in fixedSubCourseNames.enumerated() {
+            course.subCourses[index].name = name
+        }
+        return true
+    }
+
     /// What uses a tee: the combo tees made from it.
     struct TeeUsage: Equatable {
         let comboTees: [String]

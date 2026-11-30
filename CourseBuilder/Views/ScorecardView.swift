@@ -633,6 +633,12 @@ struct ScorecardTableView: View {
         selectedHandicapRound.flatMap { handicapRounds.contains($0) ? $0 : nil }
     }
 
+    /// Whether the sub-course names are locked. The store keeps them as "Front" and "Back".
+    /// See ``CourseIntegrity/hasFixedSubCourseNames(_:)``.
+    private var hasFixedSubCourseNames: Bool {
+        CourseIntegrity.hasFixedSubCourseNames(course)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: sectionSpacing) {
             VStack(alignment: .leading, spacing: 8) {
@@ -665,6 +671,8 @@ struct ScorecardTableView: View {
                                 Text("Sub-course Name").font(.caption).foregroundStyle(.secondary)
                                 TextField("Sub-course Name", text: $course.subCourses[index].name)
                                     .textFieldStyle(.roundedBorder)
+                                    .disabled(hasFixedSubCourseNames)
+                                    .help(hasFixedSubCourseNames ? "The nines of an 18-hole course are always named Front and Back." : "")
                             }
                             Button {
                                 subCourseToDelete = index

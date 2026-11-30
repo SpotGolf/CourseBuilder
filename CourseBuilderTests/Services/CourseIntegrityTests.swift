@@ -273,6 +273,48 @@ struct CourseIntegrityTests {
         return course
     }
 
+    @Test func subCourseNamesAreFixedOnlyForTwoNines() {
+        #expect(CourseIntegrity.hasFixedSubCourseNames(makeCourse(subCourses: [("Front", 9), ("Back", 9)])))
+        #expect(CourseIntegrity.hasFixedSubCourseNames(makeCourse(subCourses: [("Vista", 9), ("Canyon", 9)])))
+        // A 9-hole course.
+        #expect(!CourseIntegrity.hasFixedSubCourseNames(makeCourse(subCourses: [("Front", 9)])))
+        // A 27-hole course.
+        #expect(!CourseIntegrity.hasFixedSubCourseNames(makeCourse(subCourses: [("Front", 9), ("Back", 9), ("Third", 9)])))
+        // Not nines.
+        #expect(!CourseIntegrity.hasFixedSubCourseNames(makeCourse(subCourses: [("Front", 6), ("Back", 6)])))
+    }
+
+    @Test func fixSubCourseNamesRenamesTheNinesOfAnEighteenHoleCourse() {
+        var named = makeCourse(subCourses: [("Vista", 9), ("Canyon", 9)])
+        #expect(CourseIntegrity.fixSubCourseNames(in: &named))
+        #expect(named.subCourses.map(\.name) == ["Front", "Back"])
+
+        var swapped = makeCourse(subCourses: [("Back", 9), ("Front", 9)])
+        #expect(CourseIntegrity.fixSubCourseNames(in: &swapped))
+        #expect(swapped.subCourses.map(\.name) == ["Front", "Back"])
+
+        var standard = makeCourse(subCourses: [("Front", 9), ("Back", 9)])
+        #expect(!CourseIntegrity.fixSubCourseNames(in: &standard))
+    }
+
+    @Test func fixSubCourseNamesLeavesOtherCoursesAlone() {
+        var nineHoles = makeCourse(subCourses: [("Vista", 9)])
+        #expect(!CourseIntegrity.fixSubCourseNames(in: &nineHoles))
+        #expect(nineHoles.subCourses.map(\.name) == ["Vista"])
+
+        var twentySevenHoles = makeCourse(subCourses: [("Vista", 9), ("Canyon", 9), ("Sunshine", 9)])
+        #expect(!CourseIntegrity.fixSubCourseNames(in: &twentySevenHoles))
+        #expect(twentySevenHoles.subCourses.map(\.name) == ["Vista", "Canyon", "Sunshine"])
+    }
+
+    private func makeCourse(subCourses: [(name: String, holes: Int)]) -> Course {
+        var course = makeCourse(features: [])
+        course.subCourses = subCourses.map { subCourse in
+            SubCourse(name: subCourse.name, holes: (1...subCourse.holes).map { Hole(number: $0, par: 4) })
+        }
+        return course
+    }
+
     private func makeCourse(features: [Feature]) -> Course {
         Course(
             name: "Test Course",

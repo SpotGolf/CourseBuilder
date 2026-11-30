@@ -20,6 +20,8 @@ class CourseStore: ObservableObject {
     }
 
     func save(_ course: Course) throws {
+        var course = course
+        CourseIntegrity.fixSubCourseNames(in: &course)
         pendingSaveTasks[course.id]?.cancel()
         pendingSaveTasks[course.id] = nil
         try writer.write(course, version: writer.nextVersion(for: course.id))
@@ -49,6 +51,7 @@ class CourseStore: ObservableObject {
     private func update(_ course: Course) {
         guard let index = courses.firstIndex(where: { $0.id == course.id }) else { return }
         var course = course
+        CourseIntegrity.fixSubCourseNames(in: &course)
         GreenSurfaceUpdater.clearStaleSurfaces(in: &course, comparedTo: courses[index])
         courses[index] = course
         scheduleSave(for: course.id)
@@ -97,8 +100,16 @@ class CourseStore: ObservableObject {
         courses.removeAll { $0.id == id }
     }
 
+    /// Loads every course. A course saved before the nines of an 18-hole course had fixed names
+    /// is renamed here and written back.
     func loadAll() throws {
-        courses = try listCourses()
+        courses = try listCourses().map { loaded in
+            var course = loaded
+            if CourseIntegrity.fixSubCourseNames(in: &course) {
+                try? writer.write(course, version: writer.nextVersion(for: course.id))
+            }
+            return course
+        }
     }
 }
 

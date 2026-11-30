@@ -80,6 +80,40 @@ final class CourseStoreTests: XCTestCase {
         XCTAssertNil(loaded)
     }
 
+    func testSaveNamesTheNinesOfAnEighteenHoleCourse() throws {
+        try store.save(makeEighteenHoleCourse(id: idA, names: ["Vista", "Canyon"]))
+
+        XCTAssertEqual(store.courses.first?.subCourses.map(\.name), ["Front", "Back"])
+        XCTAssertEqual(try store.load(id: idA)?.subCourses.map(\.name), ["Front", "Back"])
+    }
+
+    func testEditCannotRenameTheNinesOfAnEighteenHoleCourse() throws {
+        try store.save(makeEighteenHoleCourse(id: idA, names: ["Front", "Back"]))
+        let binding = try XCTUnwrap(store.binding(for: idA))
+
+        binding.wrappedValue.subCourses[0].name = "Out"
+
+        XCTAssertEqual(binding.wrappedValue.subCourses.map(\.name), ["Front", "Back"])
+    }
+
+    func testLoadAllRenamesAndRewritesOldCourses() throws {
+        let old = makeEighteenHoleCourse(id: idA, names: ["Out", "In"])
+        try JSONEncoder().encode(old).write(to: tempDir.appendingPathComponent("\(idA).json"))
+
+        try store.loadAll()
+
+        XCTAssertEqual(store.courses.first?.subCourses.map(\.name), ["Front", "Back"])
+        XCTAssertEqual(try store.load(id: idA)?.subCourses.map(\.name), ["Front", "Back"])
+    }
+
+    private func makeEighteenHoleCourse(id: UUID, names: [String]) -> Course {
+        var course = makeCourse(id: id)
+        course.subCourses = names.map { name in
+            SubCourse(name: name, holes: (1...9).map { Hole(number: $0, par: 4) })
+        }
+        return course
+    }
+
     private func makeCourse(id: UUID) -> Course {
         Course(
             id: id,

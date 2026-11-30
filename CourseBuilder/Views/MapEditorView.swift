@@ -2188,10 +2188,21 @@ struct MapEditorView: View {
 
     /// Convert to Multipolygon for a fairway way with features inside it, Clean Up Multipolygon
     /// for a fairway relation that is missing features inside it or has features overlapping it,
-    /// or the pending change with a way to cancel it.
+    /// or the pending change with a way to cancel it. A fairway not yet in OSM needs no button:
+    /// a note says it is published as a multipolygon.
     @ViewBuilder
     private func multipolygonControls(for feature: Feature) -> some View {
-        if let baseline = osmBaseline {
+        if feature.osmID == nil {
+            let inner = OSMMultipolygon.featuresInsideNewFairway(feature, course: course).count
+            if inner > 0 {
+                Text(inner == 1
+                     ? "Published as a multipolygon with the feature inside it."
+                     : "Published as a multipolygon with the \(inner) features inside it.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } else if let baseline = osmBaseline {
             let isRelation = feature.osmID?.hasPrefix("r") == true
             if let pending = OSMMultipolygon.pending(for: feature, in: baseline) {
                 VStack(alignment: .leading, spacing: 8) {

@@ -410,6 +410,14 @@ struct ElevationFetchMessageTests {
         #expect(!CourseElevationFetch.isNeeded(for: course, status: status))
     }
 
+    @Test func noFractionUntilTheFirstRequestIsAnswered() {
+        #expect(CourseElevationFetch.Progress.points(completed: 0, total: 40).fraction == nil)
+        #expect(CourseElevationFetch.Progress.greens(completed: 0, total: 2).fraction == nil)
+        #expect(CourseElevationFetch.Progress.points(completed: 200, total: 400).fraction == 0.5)
+        #expect(CourseElevationFetch.Progress.greens(completed: 2, total: 2).fraction == 1)
+        #expect(CourseElevationFetch.Progress.retrying(attempt: 2, maxAttempts: 3).fraction == nil)
+    }
+
     @Test func noMessageWhenUSGSHadEverything() {
         #expect(CourseElevationFetch.noDataMessage(from: ElevationStatus(), to: ElevationStatus()) == nil)
     }

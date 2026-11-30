@@ -211,6 +211,8 @@ enum OSMChangeBuilder {
         var createdWayFeatures: [Int: Int] = [:]
         var createdRelations: [OSMRelation] = []
         var createdRelationFeatures: [Int: Int] = [:]
+        /// New fairways to create as multipolygons, by the ID of the fairway's new way.
+        var newMultipolygons: [(wayID: Int, change: OSMFeatureChange)] = []
         // Kept in order of first change so the XML is stable.
         var modifiedWayIDs: [Int] = []
         var modifiedWays: [Int: OSMWay] = [:]
@@ -284,6 +286,9 @@ enum OSMChangeBuilder {
                 nextID -= 1
                 createdWays.append(OSMWay(id: wayID, version: 0, nodes: refs, tags: tags(for: feature.type, hole: hole(using: featureID, in: course))))
                 createdWayFeatures[wayID] = featureID
+                if feature.type == .fairway, !change.innerOSMIDs.isEmpty || !change.innerFeatureIDs.isEmpty {
+                    newMultipolygons.append((wayID, change))
+                }
 
             case .modify:
                 guard let featureID = change.featureID,
@@ -386,6 +391,25 @@ enum OSMChangeBuilder {
             }
         }
 
+        // Done after every way is created, so a new inner feature's way has its ID. A new inner
+        // feature that is not sent in this upload is left out, and a fairway left with no inner
+        // members stays a plain way.
+        let createdWayIDs = Dictionary(createdWayFeatures.map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        for (wayID, change) in newMultipolygons {
+            let innerRefs = change.innerOSMIDs.compactMap { parse($0).flatMap { $0.kind == "w" ? $0.id : nil } }
+                + change.innerFeatureIDs.compactMap { createdWayIDs[$0] }
+            guard !innerRefs.isEmpty, let featureID = change.featureID,
+                  let index = createdWays.firstIndex(where: { $0.id == wayID }) else { continue }
+            var relationTags = createdWays[index].tags
+            relationTags["type"] = "multipolygon"
+            createdWays[index].tags = [:]
+            let members = [OSMRelation.Member(type: "way", ref: wayID, role: "outer")]
+                + innerRefs.map { OSMRelation.Member(type: "way", ref: $0, role: "inner") }
+            createdRelations.append(OSMRelation(id: nextID, version: 0, members: members, tags: relationTags))
+            createdRelationFeatures[nextID] = featureID
+            nextID -= 1
+        }
+
         // A way changed in this upload is kept, such as an outer way also used by an edited relation.
         deletedWays.removeAll { modifiedWays[$0.id] != nil }
         for way in modifiedWays.values {
@@ -441,7 +465,9 @@ enum OSMChangeBuilder {
         var result = baseline
         var newWayVersions: [Int: Int] = [:]
         var newRelationVersions: [Int: Int] = [:]
+        var newWayIDs: [Int: Int] = [:]
         for entry in diff {
+            if entry.type == "way", let newID = entry.newID { newWayIDs[entry.oldID] = newID }
             if entry.type == "way", let version = entry.newVersion { newWayVersions[entry.oldID] = version }
             if entry.type == "relation", let version = entry.newVersion { newRelationVersions[entry.oldID] = version }
         }
@@ -499,12 +525,18 @@ enum OSMChangeBuilder {
                 result.entries.removeValue(forKey: wayOSMID)
             }
             let sent = upload.sent["r\(entry.oldID)"]
+            // Members that were created in the same upload were sent with placeholder IDs.
+            let members = (sent?.members ?? []).map { member in
+                member.type == "way" && member.ref < 0
+                    ? OSMRelation.Member(type: member.type, ref: newWayIDs[member.ref] ?? member.ref, role: member.role)
+                    : member
+            }
             let osmID = "r\(newID)"
             course.features[index].osmID = osmID
             result.entries[osmID] = OSMBaseline.Entry(
                 feature: course.features[index],
                 osmID: osmID,
-                details: OSMElementDetails(version: entry.newVersion, tags: sent?.tags ?? [:], members: sent?.members ?? [])
+                details: OSMElementDetails(version: entry.newVersion, tags: sent?.tags ?? [:], members: members)
             )
         }
         return result

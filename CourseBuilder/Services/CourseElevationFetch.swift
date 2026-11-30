@@ -31,11 +31,13 @@ enum CourseElevationFetch {
             }
         }
 
-        /// How far along the current part is, from 0 to 1. Nil while waiting to retry.
+        /// How far along the current part is, from 0 to 1. Nil while waiting to retry, and until
+        /// the first request is answered: a small fetch is one request, which can take half a
+        /// minute, and an empty bar that does not move looks stuck.
         var fraction: Double? {
             switch self {
             case .points(let completed, let total), .greens(let completed, let total):
-                total > 0 ? Double(completed) / Double(total) : nil
+                completed > 0 && total > 0 ? Double(completed) / Double(total) : nil
             case .retrying:
                 nil
             }

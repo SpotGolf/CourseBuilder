@@ -854,6 +854,98 @@ struct OSMMultipolygonTests {
         #expect(upload.sent["r-1"]?.tags == ["golf": "fairway", "landuse": "grass", "type": "multipolygon"])
     }
 
+    @Test func newFairwayAroundFeaturesIsCreatedAsAMultipolygon() {
+        let fairway = Feature(id: 1, type: .fairway, polygon: CoordinatePath(fairwayPoints))
+        let green = Feature(id: 2, type: .green, polygon: box(north: 70, east: 40), osmID: "w2")
+        let bunker = Feature(id: 3, type: .bunker, polygon: box(north: 40, east: 20))
+        let crossing = Feature(id: 4, type: .water, polygon: box(north: 95, east: 60), osmID: "w4")
+        let relation = Feature(id: 5, type: .water, polygon: box(north: 10, east: 60), osmID: "r5")
+        let course = makeCourse(features: [fairway, green, bunker, crossing, relation])
+        let baseline = OSMBaseline(course: course)
+
+        #expect(OSMMultipolygon.featuresInsideNewFairway(fairway, course: course).map(\.id) == [2, 3])
+        #expect(OSMMultipolygon.containedFeatures(in: fairway, course: course).isEmpty)
+        #expect(OSMChangeDetector.changes(in: course, from: baseline) == [
+            OSMFeatureChange(action: .create, featureID: 1, type: .fairway, osmID: nil, innerOSMIDs: ["w2"], innerFeatureIDs: [3]),
+            OSMFeatureChange(action: .create, featureID: 3, type: .bunker, osmID: nil),
+        ])
+    }
+
+    @Test func newFairwayWithNothingInsideIsAPlainCreate() {
+        let fairway = Feature(id: 1, type: .fairway, polygon: CoordinatePath(fairwayPoints))
+        let green = Feature(id: 2, type: .green, polygon: box(north: 95, east: 40), osmID: "w2")
+        let course = makeCourse(features: [fairway, green])
+
+        #expect(OSMChangeDetector.changes(in: course, from: OSMBaseline(course: course)) == [
+            OSMFeatureChange(action: .create, featureID: 1, type: .fairway, osmID: nil),
+        ])
+    }
+
+    @Test func newMultipolygonUploadCreatesOuterWayAndRelation() {
+        let fairway = Feature(id: 1, type: .fairway, polygon: CoordinatePath(fairwayPoints))
+        let bunker = Feature(id: 3, type: .bunker, polygon: box(north: 40, east: 20))
+        let course = makeCourse(features: [fairway, Feature(id: 2, type: .green, polygon: box(north: 70, east: 40), osmID: "w2"), bunker])
+        let changes = [
+            OSMFeatureChange(action: .create, featureID: 1, type: .fairway, osmID: nil, innerOSMIDs: ["w2"], innerFeatureIDs: [3]),
+            OSMFeatureChange(action: .create, featureID: 3, type: .bunker, osmID: nil),
+        ]
+
+        let upload = OSMChangeBuilder.upload(for: changes, course: course, fetched: OSMFetchedElements(), changesetID: 7)
+
+        // The fairway's way has no tags. The relation has them.
+        #expect(upload.xml.contains("<way id=\"-5\" changeset=\"7\">\n    <nd ref=\"-1\"/>\n    <nd ref=\"-2\"/>\n    <nd ref=\"-3\"/>\n    <nd ref=\"-4\"/>\n    <nd ref=\"-1\"/>\n  </way>"))
+        #expect(upload.xml.contains("""
+          <relation id="-11" changeset="7">
+            <member type="way" ref="-5" role="outer"/>
+            <member type="way" ref="2" role="inner"/>
+            <member type="way" ref="-10" role="inner"/>
+            <tag k="golf" v="fairway"/>
+            <tag k="type" v="multipolygon"/>
+          </relation>
+        """))
+        #expect(upload.createdWays == [-5: 1, -10: 3])
+        #expect(upload.createdRelations == [-11: 1])
+        #expect(upload.sent["w-5"] == OSMElementDetails(tags: [:]))
+        #expect(upload.sent["w-10"]?.tags == ["golf": "bunker", "natural": "sand"])
+    }
+
+    @Test func newFairwayWhoseInnerFeatureIsNotSentStaysAWay() {
+        let fairway = Feature(id: 1, type: .fairway, polygon: CoordinatePath(fairwayPoints))
+        let course = makeCourse(features: [fairway, Feature(id: 3, type: .bunker, polygon: box(north: 40, east: 20))])
+        let changes = [OSMFeatureChange(action: .create, featureID: 1, type: .fairway, osmID: nil, innerFeatureIDs: [3])]
+
+        let upload = OSMChangeBuilder.upload(for: changes, course: course, fetched: OSMFetchedElements(), changesetID: 7)
+
+        #expect(!upload.xml.contains("<relation"))
+        #expect(upload.createdRelations.isEmpty)
+        #expect(upload.sent["w-5"]?.tags == ["golf": "fairway"])
+    }
+
+    @Test func applyGivesNewMultipolygonItsRelationID() {
+        var course = makeCourse(features: [
+            Feature(id: 1, type: .fairway, polygon: CoordinatePath(fairwayPoints)),
+            Feature(id: 2, type: .green, polygon: box(north: 70, east: 40), osmID: "w2"),
+            Feature(id: 3, type: .bunker, polygon: box(north: 40, east: 20)),
+        ])
+        let baseline = OSMBaseline(course: course)
+        let changes = OSMChangeDetector.changes(in: course, from: baseline)
+        let upload = OSMChangeBuilder.upload(for: changes, course: course, fetched: OSMFetchedElements(), changesetID: 7)
+        let diff = [
+            OSMDiffEntry(type: "way", oldID: -5, newID: 500, newVersion: 1),
+            OSMDiffEntry(type: "way", oldID: -10, newID: 510, newVersion: 1),
+            OSMDiffEntry(type: "relation", oldID: -11, newID: 800, newVersion: 1),
+        ]
+
+        let result = OSMChangeBuilder.apply(diff, upload: upload, changes: changes, course: &course, baseline: baseline)
+
+        #expect(course.features.map(\.osmID) == ["r800", "w2", "w510"])
+        #expect(result.entries["w500"] == nil)
+        #expect(result.entries["r800"]?.innerOSMIDs == ["w2", "w510"])
+        #expect(result.entries["r800"]?.tags == ["golf": "fairway", "type": "multipolygon"])
+        #expect(OSMChangeDetector.changes(in: course, from: result).isEmpty)
+        #expect(OSMMultipolygon.missingFeatures(in: course.features[0], course: course, baseline: result).isEmpty)
+    }
+
     @Test func relationPointEditChangesOuterWayOnly() {
         let nodes = Dictionary(uniqueKeysWithValues: fairwayPoints.enumerated().map {
             (100 + $0.offset, OSMNode(id: 100 + $0.offset, version: 1, lat: $0.element.lat, lon: $0.element.lon))
@@ -1056,6 +1148,9 @@ struct PublishToOSMSheetTests {
     @Test func detailText() {
         #expect(PublishToOSMSheet.detail(for: OSMFeatureChange(action: .modify, featureID: 1, type: .water, osmID: "w1", oldType: .bunker, pointsChanged: true)) == "points, type, was bunker")
         #expect(PublishToOSMSheet.detail(for: OSMFeatureChange(action: .modify, featureID: 1, type: .bunker, osmID: "w1", addsGolfTag: true)) == "adds golf=bunker")
+        #expect(PublishToOSMSheet.detail(for: OSMFeatureChange(action: .create, featureID: 1, type: .fairway, osmID: nil)) == "")
+        #expect(PublishToOSMSheet.detail(for: OSMFeatureChange(action: .create, featureID: 1, type: .fairway, osmID: nil, innerOSMIDs: ["w2"])) == "multipolygon with the feature inside it")
+        #expect(PublishToOSMSheet.detail(for: OSMFeatureChange(action: .create, featureID: 1, type: .fairway, osmID: nil, innerOSMIDs: ["w2"], innerFeatureIDs: [3])) == "multipolygon with the 2 features inside it")
     }
 
     @Test func multipolygonDetailNamesTheFeaturesCutOut() {

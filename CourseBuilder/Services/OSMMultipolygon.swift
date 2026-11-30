@@ -24,14 +24,31 @@ enum OSMMultipolygon {
     ///
     /// Empty unless the fairway is itself an OSM way or relation.
     static func containedFeatures(in fairway: Feature, course: Course) -> [Feature] {
-        guard fairway.type == .fairway, fairway.polygon.count >= 3,
-              let osmID = fairway.osmID, osmID.hasPrefix("w") || osmID.hasPrefix("r") else { return [] }
+        guard let osmID = fairway.osmID, osmID.hasPrefix("w") || osmID.hasPrefix("r") else { return [] }
+        return contained(in: fairway, course: course) { $0.osmID?.hasPrefix("w") == true && $0.osmID != osmID }
+    }
+
+    /// The features that become inner members of a fairway that is not in OSM yet. Publishing
+    /// creates such a fairway as a multipolygon, with no step for the user.
+    ///
+    /// The same rules as ``containedFeatures(in:course:)``, but features not yet in OSM count
+    /// too, since they are created in the same upload. Other fairways are left out.
+    ///
+    /// Empty unless the fairway has no OSM ID.
+    static func featuresInsideNewFairway(_ fairway: Feature, course: Course) -> [Feature] {
+        guard fairway.osmID == nil else { return [] }
+        return contained(in: fairway, course: course) { $0.type != .fairway && $0.osmID?.hasPrefix("w") ?? true }
+    }
+
+    /// The features fully inside the fairway's outline that pass `canBeInner`, without the ones
+    /// inside another of them.
+    private static func contained(in fairway: Feature, course: Course, canBeInner: (Feature) -> Bool) -> [Feature] {
+        guard fairway.type == .fairway, fairway.polygon.count >= 3 else { return [] }
         let outline = Array(fairway.polygon)
         let contained = course.features.filter { feature in
             feature.id != fairway.id
                 && feature.type != .centerline
-                && feature.osmID?.hasPrefix("w") == true
-                && feature.osmID != osmID
+                && canBeInner(feature)
                 && isInside(Array(feature.polygon), outline)
         }
         return contained.filter { feature in

@@ -6,18 +6,18 @@ Users fix OSM features in the map editor: they move points, fit outlines to imag
 
 ## Decisions
 
-| Topic                 | Decision                                                                                                                                                                                                                                                       |
-|-----------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| What is sent          | Changed features (type or points), bunkers missing their `golf=bunker` tag, new features, deleted features, fairways converted to multipolygons, and greens added to fairway relations. Centerlines count as features (`golf=hole` ways).                      |
-| How changes are found | Compare the course to a saved copy of what OSM had (the "baseline"). No event tracking.                                                                                                                                                                        |
-| Button                | "Publish to OSM" in the map editor toolbar, next to "Import OSM". Shown only when there is at least one change.                                                                                                                                                |
-| Comment dialog        | Text area pre-filled with two blank lines, then `Edited by <user> using CourseBuilder - <instant>`. `<user>` is the signed-in OSM display name. The instant is ISO 8601 in UTC, to the second (`2026-10-21T21:52:08Z`), taken when the dialog opens. Editable. |
-| Sign in               | OAuth 2.0 with PKCE through `ASWebAuthenticationSession`. One client ID, built into the app. Token kept in the Keychain.                                                                                                                                       |
-| Server                | Production only. Features are imported from production, so the OSM test server, which has its own database, does not have them.                                                                                                                                |
-| Upload                | One changeset per publish. One `osmChange` upload, which OSM applies all or nothing.                                                                                                                                                                           |
-| Relations             | Type changes go to the relation. Point changes go to the relation's one outer way. A deleted relation is deleted with its untagged outer ways.                                                                                                                 |
-| Multipolygons         | A fairway way with OSM greens fully inside it can be converted to a multipolygon relation. A fairway relation missing a green fully inside it can get that green as an inner member. Both are recorded in the editor and sent with the next publish.           |
-| Conflicts             | If someone changed a way in OSM since the baseline, nothing is sent and the dialog lists the conflicting features.                                                                                                                                             |
+| Topic                 | Decision                                                                                                                                                                                                                                                                                                                                                  |
+|-----------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| What is sent          | Changed features (type or points), bunkers missing their `golf=bunker` tag, new features, deleted features, fairways converted to multipolygons, and greens added to fairway relations. Centerlines count as features (`golf=hole` ways).                                                                                                                 |
+| How changes are found | Compare the course to a saved copy of what OSM had (the "baseline"). No event tracking.                                                                                                                                                                                                                                                                   |
+| Button                | "Publish to OSM" in the map editor toolbar, next to "Import OSM". Shown only when there is at least one change.                                                                                                                                                                                                                                           |
+| Comment dialog        | Text area pre-filled with two blank lines, then `Edited by <user> using CourseBuilder - <instant>`. `<user>` is the signed-in OSM display name. The instant is ISO 8601 in UTC, to the second (`2026-10-21T21:52:08Z`), taken when the dialog opens. Editable.                                                                                            |
+| Sign in               | OAuth 2.0 with PKCE through `ASWebAuthenticationSession`. One client ID, built into the app. Token kept in the Keychain.                                                                                                                                                                                                                                  |
+| Server                | Production only. Features are imported from production, so the OSM test server, which has its own database, does not have them.                                                                                                                                                                                                                           |
+| Upload                | One changeset per publish. One `osmChange` upload, which OSM applies all or nothing.                                                                                                                                                                                                                                                                      |
+| Relations             | Type changes go to the relation. Point changes go to the relation's one outer way. A deleted relation is deleted with its untagged outer ways.                                                                                                                                                                                                            |
+| Multipolygons         | A fairway way with OSM greens fully inside it can be converted to a multipolygon relation. A fairway relation missing a green fully inside it can get that green as an inner member. Both are recorded in the editor and sent with the next publish. A new fairway with features fully inside it is created as a multipolygon, with no step for the user. |
+| Conflicts             | If someone changed a way in OSM since the baseline, nothing is sent and the dialog lists the conflicting features.                                                                                                                                                                                                                                        |
 
 ## Server
 
@@ -93,6 +93,7 @@ The baseline is what OSM had for each feature the last time the app and OSM agre
 | Case                                                                              | Change                 |
 |-----------------------------------------------------------------------------------|------------------------|
 | Feature has no OSM id                                                             | Create                 |
+| New fairway (no OSM id) with one or more features fully inside it                 | Create (multipolygon)  |
 | Feature's OSM id is in the baseline, type or points differ                        | Modify                 |
 | Bunker whose baseline tags have no `golf` tag (tags known, type unchanged)        | Modify (adds golf tag) |
 | Baseline OSM id has no feature in the course                                      | Delete                 |
@@ -186,6 +187,29 @@ For a fairway relation, the upload changes only the relation:
 | Outer and green ways | Not changed.                                                                                                                                                                 |
 
 After the upload, the fairway feature's OSM id becomes the new relation's `r…` id. The baseline drops the way's entry, adds the relation's with the tags and members sent, and removes the pending conversion. For a fairway relation, the baseline takes the members sent and the new version, and removes the pending change.
+
+### New fairways
+
+A fairway that is not in OSM yet needs no button. If features are fully inside it when it is published, it is created as a multipolygon.
+
+| Topic         | Decision                                                                                                                                            |
+|---------------|-----------------------------------------------------------------------------------------------------------------------------------------------------|
+| When          | The fairway has no OSM id, and one or more features have every point inside it and no edge crossing its outline.                                    |
+| Inner members | Features that are OSM ways, and features that are also new. New ones are created in the same upload.                                                |
+| Left out      | Centerlines, other fairways, features that are OSM relations, and a feature inside another inner feature.                                           |
+| Inspector     | A note on the fairway: "Published as a multipolygon with the N features inside it."                                                                 |
+| Dialog        | The fairway's "New" row says "multipolygon with the N features inside it".                                                                          |
+| Not sent      | A new inner feature that is not part of the upload is left out. A fairway left with no inner members is created as a plain way with `golf=fairway`. |
+
+The upload:
+
+| Element      | Change                                                                                                               |
+|--------------|----------------------------------------------------------------------------------------------------------------------|
+| Fairway way  | Created with no tags.                                                                                                |
+| New relation | Created with `golf=fairway` and `type=multipolygon`. Members: the fairway way as `outer`, each inner way as `inner`. |
+| Inner ways   | New ones are created with their own tags. Ones already in OSM are not changed.                                       |
+
+After the upload, the fairway feature's OSM id is the new relation's `r…` id. The baseline gets the relation's entry with the tags and members sent, with the new inner ways under the ids OSM gave them.
 
 ## Comment dialog
 

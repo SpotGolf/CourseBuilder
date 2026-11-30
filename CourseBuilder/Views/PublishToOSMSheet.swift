@@ -177,6 +177,11 @@ struct PublishToOSMSheet: View {
             let names = featureNames(for: change.innerOSMIDs, in: course)
             return "Fairway no longer covers \(names.isEmpty ? "the features inside it" : names)."
         }
+        if change.action == .create {
+            let inner = change.innerOSMIDs.count + change.innerFeatureIDs.count
+            guard inner > 0 else { return "" }
+            return inner == 1 ? "multipolygon with the feature inside it" : "multipolygon with the \(inner) features inside it"
+        }
         if change.action == .courseOutline {
             return change.osmID?.hasPrefix("n") == true ? "replaces the node" : "takes tags from it"
         }

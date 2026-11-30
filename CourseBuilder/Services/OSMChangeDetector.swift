@@ -22,8 +22,12 @@ struct OSMFeatureChange: Hashable, Identifiable {
     /// Whether the feature's OSM element is missing its `golf` tag, such as a bunker imported from
     /// a way tagged only `natural=sand`.
     var addsGolfTag = false
-    /// For a multipolygon change, the OSM IDs of the inner features.
+    /// For a multipolygon change, and for a new fairway that is created as a multipolygon, the
+    /// OSM IDs of the inner features.
     var innerOSMIDs: [String] = []
+    /// For a new fairway that is created as a multipolygon, the inner features that are also new.
+    /// The ones already in OSM are in ``innerOSMIDs``.
+    var innerFeatureIDs: [Int] = []
     /// For a points change, the other OSM ways with nodes at the feature's new points. The way
     /// reuses their nodes, such as a fairway reshaped to follow the edge of a green.
     var sharedNodeOSMIDs: [String] = []
@@ -48,7 +52,16 @@ enum OSMChangeDetector {
 
         for feature in course.features {
             guard let osmID = feature.osmID else {
-                changes.append(OSMFeatureChange(action: .create, featureID: feature.id, type: feature.type, osmID: nil))
+                // A new fairway with features fully inside it is created as a multipolygon.
+                let inner = OSMMultipolygon.featuresInsideNewFairway(feature, course: course)
+                changes.append(OSMFeatureChange(
+                    action: .create,
+                    featureID: feature.id,
+                    type: feature.type,
+                    osmID: nil,
+                    innerOSMIDs: inner.compactMap(\.osmID),
+                    innerFeatureIDs: inner.filter { $0.osmID == nil }.map(\.id)
+                ))
                 continue
             }
             seen.insert(osmID)

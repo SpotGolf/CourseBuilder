@@ -92,9 +92,32 @@ struct CourseListView: View {
             Text("This action cannot be undone.")
         }
         .elevationFetchDialog($elevationRequest)
+        .alert(
+            store.removedCourses.count == 1 ? "A Course Could Not Be Loaded" : "\(store.removedCourses.count) Courses Could Not Be Loaded",
+            isPresented: Binding(
+                get: { !store.removedCourses.isEmpty },
+                set: { if !$0 { store.removedCourses = [] } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(removedCoursesMessage)
+        }
         .onAppear {
             try? store.loadAll()
+            for removed in store.removedCourses {
+                guard let id = removed.id else { continue }
+                // An empty status removes the course's status file.
+                try? ElevationStatusStore().save(ElevationStatus(), courseID: id)
+            }
         }
+    }
+
+    private var removedCoursesMessage: String {
+        let names = store.removedCourses.map(\.name).sorted().joined(separator: "\n")
+        let isOne = store.removedCourses.count == 1
+        return "\(isOne ? "This course's file" : "These courses' files") could not be read. "
+            + "\(isOne ? "It has" : "They have") been removed:\n\n\(names)"
     }
 
     /// Selects a course. A course that is missing elevations, green surfaces, or part of its
@@ -177,15 +200,19 @@ struct AddCourseSheet: View {
     @State private var elevationTask: Task<Void, Never>?
 
     // Search fields
-    @AppStorage("golfCourseAPIKey") private var apiKey: String = ""
+    @AppStorage(OpenGolfAPIClient.apiKeyDefaultsKey) private var apiKey: String = ""
     @State private var searchQuery = ""
-    @State private var searchResults: [GolfCourseAPIClient.CourseSearchResult] = []
+    @State private var searchResults: [OpenGolfAPIClient.CourseSearchResult] = []
     @State private var selectedResultIDs: Set<String> = []
     @State private var isSearching = false
     @State private var searchError = ""
     @State private var isFetching = false
     @State private var showFetchError = false
     @State private var fetchErrorMessage = ""
+    @State private var scorecard = ScorecardInput()
+    @State private var showsMissingScorecardWarning = false
+    /// Set when the scorecard does not back what OpenGolfAPI has, for the user to settle.
+    @State private var scorecardReview: ScorecardReview?
 
     // Import fields
     @State private var importedCourse: Course?
@@ -198,13 +225,6 @@ struct AddCourseSheet: View {
     @State private var longitude = ""
     @State private var holeCount = 18
     @State private var isGeocodingManual = false
-
-    /// The club name, plus the course name when a club has more than one course (e.g. "South/East").
-    private func displayName(_ result: GolfCourseAPIClient.CourseSearchResult) -> String {
-        result.courseName.isEmpty || result.courseName == result.clubName
-            ? result.clubName
-            : "\(result.clubName) – \(result.courseName)"
-    }
 
     private var canAdd: Bool {
         switch selectedTab {
@@ -300,6 +320,17 @@ struct AddCourseSheet: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(fetchErrorMessage)
+        }
+        .missingScorecardWarning(isPresented: $showsMissingScorecardWarning) {
+            fetchAndAddCourses(searchResults.filter { selectedResultIDs.contains($0.id) })
+        }
+        .sheet(item: $scorecardReview) { review in
+            ScorecardReviewSheet(review: review) { course in
+                scorecardReview = nil
+                lookUpOSM(for: course)
+            } onCancel: {
+                scorecardReview = nil
+            }
         }
     }
 
@@ -453,7 +484,7 @@ struct AddCourseSheet: View {
 
             if apiKey.isEmpty {
                 Spacer()
-                Text("Configure your GolfCourseAPI key in Settings (⌘,)")
+                Text("Configure your OpenGolfAPI key in Settings (⌘,)")
                     .foregroundStyle(.secondary)
                     .font(.callout)
                 Spacer()
@@ -474,16 +505,18 @@ struct AddCourseSheet: View {
                 Spacer()
             } else {
                 Table(searchResults, selection: $selectedResultIDs) {
-                    TableColumn("Name") { Text(displayName($0)) }
-                    TableColumn("City") { Text($0.location.city ?? "") }
-                    TableColumn("State") { Text($0.location.state ?? "") }
-                    TableColumn("Country") { Text($0.location.country ?? "") }
+                    TableColumn("Name") { Text($0.courseName) }
+                    TableColumn("City") { Text($0.city ?? "") }
+                    TableColumn("State") { Text($0.state ?? "") }
+                    TableColumn("Country") { Text($0.country ?? "") }
                 }
                 Text("If the course spans more than one result, such as three 9-hole courses, select them all. CourseBuilder combines them into one course.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal)
+                ScorecardVerificationSection(input: $scorecard)
                     .padding(.horizontal)
                     .padding(.bottom, 8)
             }
@@ -496,7 +529,11 @@ struct AddCourseSheet: View {
             // In the order shown, so the sub-courses come out in the same order.
             let selected = searchResults.filter { selectedResultIDs.contains($0.id) }
             guard !selected.isEmpty else { return }
-            fetchAndAddCourses(selected)
+            if scorecard.isEmpty {
+                showsMissingScorecardWarning = true
+            } else {
+                fetchAndAddCourses(selected)
+            }
         case .importFile:
             if let course = importedCourse {
                 // A file has no OpenStreetMap record of its own. What it needs is fetched.
@@ -570,7 +607,7 @@ struct AddCourseSheet: View {
         selectedResultIDs = []
         Task {
             do {
-                let client = GolfCourseAPIClient(apiKey: apiKey)
+                let client = OpenGolfAPIClient(apiKey: apiKey)
                 let response = try await client.search(query: searchQuery)
                 // A course with no location cannot be looked for in OpenStreetMap.
                 searchResults = response.courses.filter(\.hasCoordinate)
@@ -581,19 +618,26 @@ struct AddCourseSheet: View {
         }
     }
 
-    private func fetchAndAddCourses(_ results: [GolfCourseAPIClient.CourseSearchResult]) {
+    private func fetchAndAddCourses(_ results: [OpenGolfAPIClient.CourseSearchResult]) {
         isFetching = true
         Task {
             do {
-                let client = GolfCourseAPIClient(apiKey: apiKey)
-                var details: [GolfCourseAPIClient.CourseDetail] = []
+                let client = OpenGolfAPIClient(apiKey: apiKey)
+                var details: [OpenGolfAPIClient.CourseDetail] = []
                 for result in results {
-                    let detail = try await client.fetchCourse(id: result.id)
+                    let detail = try await client.fetchCourse(result)
                     details.append(detail)
                 }
-                let course = try GolfCourseAPIClient.convertToCourse(details: details)
+                let course = try OpenGolfAPIClient.convertToCourse(details: details)
+                // With a scorecard, the course is checked against it. If the two differ, the user
+                // settles the differences before the course is added.
+                let check = try await ScorecardReview.check(course, against: scorecard)
                 isFetching = false
-                lookUpOSM(for: course)
+                if let review = check.review {
+                    scorecardReview = review
+                } else {
+                    lookUpOSM(for: check.course)
+                }
             } catch {
                 fetchErrorMessage = "Failed to fetch course: \(error.localizedDescription)"
                 showFetchError = true

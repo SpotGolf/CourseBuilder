@@ -12,7 +12,6 @@ struct CourseActions {
     var updateCourseInfo: (() -> Void)?
     var export: (() -> Void)?
     var cleanup: (() -> Void)?
-    var importImage: (() -> Void)?
 }
 
 extension FocusedValues {
@@ -48,8 +47,6 @@ struct CourseCommands: Commands {
             Divider()
             Button("Update Course Info...") { courseActions?.updateCourseInfo?() }
                 .disabled(courseActions?.updateCourseInfo == nil)
-            Button("Import Image...") { courseActions?.importImage?() }
-                .disabled(courseActions?.importImage == nil)
         }
         CommandGroup(before: .toolbar) {
             Button(CourseTab.details.title) { courseTab?.wrappedValue = .details }

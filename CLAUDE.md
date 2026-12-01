@@ -35,14 +35,15 @@ swift test --disable-sandbox
 
 - macOS 27+, Swift, SwiftUI, no external packages
 - **No app sandboxing.** `com.apple.security.app-sandbox` must remain `false`. Data is stored in `~/Library/Application Support/CourseBuilder/` and sandboxing causes data loss across rebuilds.
-- MapKit for satellite map display and course search
+- The map is the app's own tile view (`CourseBuilder/Map`), showing Esri World Imagery or USDA NAIP imagery
+- MapKit only for reverse geocoding in manual course entry
 - CoreImage for satellite imagery color analysis (green/tee detection)
-- Vision framework for scorecard image OCR
-- GolfCourseAPI.com (free tier) for structured scorecard data
+- OpenGolfAPI (opengolfapi.org, ODbL) for course search and structured scorecard data
+- Claude Code, run without a terminal (`claude -p`), to read scorecard images and PDFs. It uses the user's own install and login. There is no OCR code in the app.
 
 ## Key Data Flow
 
-Course search (MapKit) -> Scorecard import (API/scraping/OCR) -> Feature detection (satellite analysis) -> Manual pin editing (map UI) -> JSON export
+Course search (OpenGolfAPI) -> Scorecard import (OpenGolfAPI) -> Scorecard check (Claude Code) -> Feature detection (satellite analysis) -> Manual pin editing (map UI) -> JSON export
 
 ## Data Model
 
@@ -71,4 +72,4 @@ Project skills live in `.claude/skills/`. Place new skills there, not in `~/.cla
 
 ## Environment
 
-GolfCourseAPI.com key is configured in app Settings (Cmd+,).
+The OpenGolfAPI key is required. The app asks for it at launch when it is missing. It can be changed in app Settings (Cmd+,).

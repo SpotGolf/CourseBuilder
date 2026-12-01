@@ -6,8 +6,6 @@ struct ScorecardView: View {
     @Binding var course: Course
     /// Whether the Course Details tab is showing. The menus only act on it while it is.
     var isActive = true
-    @State private var isImporting = false
-    @State private var showImagePicker = false
     @State private var exportWarnings: [String]?
     /// The outcome of the last export, course info update, or image import, shown in a dialog
     /// until the user closes it.
@@ -19,11 +17,14 @@ struct ScorecardView: View {
     @State private var elevationRequest: ElevationFetchRequest?
     /// What the Cleanup fetch did. Set when the fetch is done, and shown once its dialog closes.
     @State private var fetchedElevationActions: [String]?
-    @State private var showUpdateInfoConfirmation = false
+    /// Set while the course is being looked for in OpenGolfAPI.
+    @State private var showSourceSearch = false
+    /// Set when the scorecard does not back what OpenGolfAPI has, for the user to settle.
+    @State private var scorecardReview: ScorecardReview?
     @State private var isUpdatingInfo = false
     @State private var comboTeeName: String?
     @State private var teeToDelete: String?
-    @AppStorage("golfCourseAPIKey") private var apiKey: String = ""
+    @AppStorage(OpenGolfAPIClient.apiKeyDefaultsKey) private var apiKey: String = ""
     /// The CourseData repository chosen for the last export.
     @AppStorage("courseDataDirectory") private var courseDataDirectory: String = ""
 
@@ -36,7 +37,7 @@ struct ScorecardView: View {
                         sectionHeading("Course Info")
                         Spacer()
                         Button {
-                            showUpdateInfoConfirmation = true
+                            showSourceSearch = true
                         } label: {
                             HStack(spacing: 4) {
                                 if isUpdatingInfo {
@@ -46,7 +47,7 @@ struct ScorecardView: View {
                                 Text("Update course info...")
                             }
                         }
-                            .disabled(course.golfCourseAPIIds.isEmpty || apiKey.isEmpty || isUpdatingInfo)
+                            .disabled(apiKey.isEmpty || isUpdatingInfo)
                             .help(updateInfoHelp)
                         Button {
                             runCleanup()
@@ -61,7 +62,6 @@ struct ScorecardView: View {
                         }
                         .disabled(isCleaningUp)
                         Button("Export JSON...") { exportJSON() }
-                        Button("Import Image...") { showImagePicker = true }
                     }
                     .padding(.bottom, headingBottomPadding)
 
@@ -217,15 +217,19 @@ struct ScorecardView: View {
         }
         .background(DetailsBackground())
         .focusedSceneValue(\.courseActions, isActive ? courseActions : nil)
-        .confirmationDialog(
-            "Update \(course.name) from GolfCourseAPI?",
-            isPresented: $showUpdateInfoConfirmation,
-            titleVisibility: .visible
-        ) {
-            Button("Update") { updateCourseInfo() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Names, address, tees, ratings, slopes, par, handicaps, and yardages are replaced. Map features and centerlines are kept.")
+        .sheet(isPresented: $showSourceSearch) {
+            CourseSourceSearchSheet(course: course) { results, scorecard in
+                showSourceSearch = false
+                updateCourseInfo(from: results, scorecard: scorecard)
+            }
+        }
+        .sheet(item: $scorecardReview) { review in
+            ScorecardReviewSheet(review: review) { fetched in
+                scorecardReview = nil
+                finishUpdate(with: fetched, message: "Course info was updated from OpenGolfAPI and the scorecard.")
+            } onCancel: {
+                scorecardReview = nil
+            }
         }
         .sheet(
             isPresented: Binding(
@@ -271,11 +275,6 @@ struct ScorecardView: View {
         } message: { result in
             Text(result.message)
         }
-        .fileImporter(isPresented: $showImagePicker, allowedContentTypes: [.image, .pdf]) { result in
-            if case .success(let url) = result {
-                importFromImage(url: url)
-            }
-        }
         .sheet(
             isPresented: Binding(
                 get: { exportWarnings != nil },
@@ -318,36 +317,6 @@ struct ScorecardView: View {
         }
     }
 
-    private func importFromImage(url: URL) {
-        guard url.startAccessingSecurityScopedResource() else {
-            actionResult = ActionResult(title: "Import Failed", message: "Could not access the file.")
-            return
-        }
-        defer { url.stopAccessingSecurityScopedResource() }
-
-        guard let image = NSImage(contentsOf: url) else {
-            actionResult = ActionResult(title: "Import Failed", message: "Could not load the image.")
-            return
-        }
-        do {
-            let importer = ScorecardImporter(apiKey: nil)
-            let imported = try importer.importFromImage(
-                image,
-                name: course.name,
-                city: course.location.city,
-                state: course.location.state
-            )
-            course.tees = imported.tees
-            // The imported holes have no combo tees, so any old combo tees would point at nothing.
-            course.comboTees = []
-            course.subCourses = imported.subCourses
-            let totalHoles = imported.subCourses.reduce(0) { $0 + $1.holes.count }
-            actionResult = ActionResult(title: "Import Complete", message: "Imported \(totalHoles) holes from the image.")
-        } catch {
-            actionResult = ActionResult(title: "Import Failed", message: error.localizedDescription)
-        }
-    }
-
     private func teeInUseMessage(for teeName: String) -> String {
         let usage = CourseIntegrity.usage(ofTeeNamed: teeName, in: course)
         var lines = ["This tee is in use. Deleting it also deletes:"]
@@ -360,42 +329,50 @@ struct ScorecardView: View {
     /// The header buttons, for the menus. A disabled button's action is nil.
     private var courseActions: CourseActions {
         CourseActions(
-            updateCourseInfo: course.golfCourseAPIIds.isEmpty || apiKey.isEmpty || isUpdatingInfo
-                ? nil : { showUpdateInfoConfirmation = true },
+            updateCourseInfo: apiKey.isEmpty || isUpdatingInfo ? nil : { showSourceSearch = true },
             export: { exportJSON() },
-            cleanup: isCleaningUp ? nil : { runCleanup() },
-            importImage: { showImagePicker = true }
+            cleanup: isCleaningUp ? nil : { runCleanup() }
         )
     }
 
     private var updateInfoHelp: String {
-        if course.golfCourseAPIIds.isEmpty {
-            "This course was not imported from GolfCourseAPI"
-        } else if apiKey.isEmpty {
-            "Set the GolfCourseAPI key in Settings"
-        } else {
-            "Reload the scorecard data from GolfCourseAPI"
-        }
+        apiKey.isEmpty
+            ? "Set the OpenGolfAPI key in Settings"
+            : "Find this course in OpenGolfAPI and load its scorecard data"
     }
 
-    private func updateCourseInfo() {
-        let ids = course.golfCourseAPIIds
+    /// Fetches the chosen results and updates the course from them. With a scorecard, what was
+    /// fetched is checked against the scorecard first. If the two differ, the user settles the
+    /// differences before the course is updated.
+    private func updateCourseInfo(from results: [OpenGolfAPIClient.CourseSearchResult], scorecard: ScorecardInput) {
         isUpdatingInfo = true
         Task {
             do {
-                let client = GolfCourseAPIClient(apiKey: apiKey)
-                var details: [GolfCourseAPIClient.CourseDetail] = []
-                for id in ids {
-                    details.append(try await client.fetchCourse(id: id))
+                let client = OpenGolfAPIClient(apiKey: apiKey)
+                var details: [OpenGolfAPIClient.CourseDetail] = []
+                for result in results {
+                    details.append(try await client.fetchCourse(result))
                 }
-                let fetched = try GolfCourseAPIClient.convertToCourse(details: details)
-                course = CourseInfoUpdater.merge(course, with: fetched)
-                actionResult = ActionResult(title: "Update Complete", message: "Course info was updated from GolfCourseAPI.")
+                let fetched = try OpenGolfAPIClient.convertToCourse(details: details)
+                let check = try await ScorecardReview.check(fetched, against: scorecard)
+                if let review = check.review {
+                    scorecardReview = review
+                } else if let supplementCount = check.supplementCount {
+                    let added = supplementCount == 0 ? "" : " \(supplementCount) \(supplementCount == 1 ? "value was" : "values were") added from the scorecard."
+                    finishUpdate(with: check.course, message: "Course info was updated from OpenGolfAPI. It matches the scorecard.\(added)")
+                } else {
+                    finishUpdate(with: check.course, message: "Course info was updated from OpenGolfAPI.")
+                }
             } catch {
                 actionResult = ActionResult(title: "Update Failed", message: error.localizedDescription)
             }
             isUpdatingInfo = false
         }
+    }
+
+    private func finishUpdate(with fetched: Course, message: String) {
+        course = CourseInfoUpdater.merge(course, with: fetched)
+        actionResult = ActionResult(title: "Update Complete", message: message)
     }
 
     private func exportJSON() {

@@ -2,12 +2,11 @@ import SwiftUI
 import AuthenticationServices
 
 struct SettingsView: View {
-    @AppStorage("golfCourseAPIKey") private var apiKey: String = ""
-
     var body: some View {
         Form {
-            SecureField("GolfCourseAPI Key", text: $apiKey)
-                .textFieldStyle(.roundedBorder)
+            Section("OpenGolfAPI") {
+                OpenGolfAPIKeyRows()
+            }
 
             Section("OpenStreetMap") {
                 OSMAccountRow()
@@ -20,6 +19,31 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .frame(width: 460)
         .navigationTitle("Settings")
+    }
+}
+
+/// The OpenGolfAPI key. The app cannot be used without one, so the saved key is only replaced by
+/// another key and is never cleared.
+private struct OpenGolfAPIKeyRows: View {
+    @AppStorage(OpenGolfAPIClient.apiKeyDefaultsKey) private var apiKey: String = ""
+    @State private var draft = ""
+
+    var body: some View {
+        SecureField("API Key", text: $draft)
+            .textFieldStyle(.roundedBorder)
+            .onAppear { draft = apiKey }
+            .onChange(of: draft) { _, newValue in
+                let key = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !key.isEmpty {
+                    apiKey = key
+                }
+            }
+        HStack(spacing: 4) {
+            Text("CourseBuilder reads scorecard data from OpenGolfAPI. A key is required.")
+            Link("Get a free key", destination: OpenGolfAPIClient.signUpURL)
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
     }
 }
 

@@ -2,44 +2,43 @@ import XCTest
 @testable import CourseBuilder
 import CourseDataSwift
 
-/// Integration tests that hit real APIs (GolfCourseAPI + Overpass).
-/// These require a GolfCourseAPI key set in the GOLF_COURSE_API_KEY environment variable.
-/// To run: Edit scheme > Test > Arguments > Environment Variables > GOLF_COURSE_API_KEY = <your key>
+/// Integration tests that hit real APIs (OpenGolfAPI + Overpass).
+/// These require an OpenGolfAPI key set in the OPEN_GOLF_API_KEY environment variable.
+/// To run: Edit scheme > Test > Arguments > Environment Variables > OPEN_GOLF_API_KEY = <your key>
 final class OSMImportIntegrationTests: XCTestCase {
     private var apiKey: String!
 
     override func setUp() {
-        apiKey = ProcessInfo.processInfo.environment["GOLF_COURSE_API_KEY"]
-            ?? UserDefaults.standard.string(forKey: "golfCourseAPIKey")
+        apiKey = ProcessInfo.processInfo.environment["OPEN_GOLF_API_KEY"]
+            ?? UserDefaults.standard.string(forKey: OpenGolfAPIClient.apiKeyDefaultsKey)
     }
 
-    /// Search for "omni interlocken", fetch all 3 nine-hole courses from GolfCourseAPI,
+    /// Search for "interlocken", fetch its 3 pairs of nines from OpenGolfAPI,
     /// convert them into a single Course with 3 sub-courses, fetch OSM data, and verify
     /// that centerline grouping produces 3 groups (one per nine).
     func testOmniInterlockenCenterlineGrouping() async throws {
-        try XCTSkipIf(apiKey == nil, "GOLF_COURSE_API_KEY not set")
+        try XCTSkipIf(apiKey == nil, "OPEN_GOLF_API_KEY not set")
 
-        // Step 1: Search GolfCourseAPI for Omni Interlocken
-        let client = GolfCourseAPIClient(apiKey: apiKey)
-        let response = try await client.search(query: "omni interlocken")
-        XCTAssertFalse(response.courses.isEmpty, "Should find Omni Interlocken courses")
+        // Step 1: Search OpenGolfAPI for Interlocken
+        let client = OpenGolfAPIClient(apiKey: apiKey)
+        let response = try await client.search(query: "interlocken")
+        XCTAssertFalse(response.courses.isEmpty, "Should find Interlocken courses")
 
-        // Filter to just the Omni Interlocken results (there should be 3 nine-hole courses)
+        // Filter to just the Interlocken results in Broomfield (there should be 3 pairs of nines)
         let omniResults = response.courses.filter {
-            $0.clubName.lowercased().contains("interlocken") ||
-            $0.courseName.lowercased().contains("interlocken")
+            $0.courseName.lowercased().contains("interlocken") && $0.city == "Broomfield"
         }
-        XCTAssertEqual(omniResults.count, 3, "Should find 3 Omni Interlocken courses, got: \(omniResults.map { "\($0.courseName) (\($0.holes ?? 0) holes)" })")
+        XCTAssertEqual(omniResults.count, 3, "Should find 3 Interlocken courses, got: \(omniResults.map { "\($0.courseName) (\($0.holes ?? 0) holes)" })")
 
         // Step 2: Fetch details for all 3 courses
-        var details: [GolfCourseAPIClient.CourseDetail] = []
+        var details: [OpenGolfAPIClient.CourseDetail] = []
         for result in omniResults {
-            let detail = try await client.fetchCourse(id: result.id)
+            let detail = try await client.fetchCourse(result)
             details.append(detail)
         }
 
         // Step 3: Convert to a single Course with 3 sub-courses
-        let course = try GolfCourseAPIClient.convertToCourse(details: details)
+        let course = try OpenGolfAPIClient.convertToCourse(details: details)
         XCTAssertEqual(course.subCourses.count, 3, "Should have 3 sub-courses, got: \(course.subCourses.map(\.name))")
 
         let totalHoles = course.subCourses.flatMap(\.holes).count

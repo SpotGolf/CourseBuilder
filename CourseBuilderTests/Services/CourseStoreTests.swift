@@ -106,6 +106,29 @@ final class CourseStoreTests: XCTestCase {
         XCTAssertEqual(try store.load(id: idA)?.subCourses.map(\.name), ["Front", "Back"])
     }
 
+    /// A file that is missing part of a course, such as its location, cannot be read.
+    func testLoadAllRemovesACourseThatCannotBeRead() throws {
+        try store.save(makeCourse(id: idA))
+        let oldFile = tempDir.appendingPathComponent("\(idB).json")
+        try Data(#"{"id": "\#(idB)", "name": "Old Course"}"#.utf8).write(to: oldFile)
+
+        try store.loadAll()
+
+        XCTAssertEqual(store.courses.map(\.id), [idA])
+        XCTAssertEqual(store.removedCourses, [CourseStore.RemovedCourse(name: "Old Course", id: idB)])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: oldFile.path))
+    }
+
+    func testLoadAllNamesARemovedCourseAfterItsFileWhenItHasNoName() throws {
+        let file = tempDir.appendingPathComponent("broken.json")
+        try Data("not json".utf8).write(to: file)
+
+        try store.loadAll()
+
+        XCTAssertEqual(store.removedCourses, [CourseStore.RemovedCourse(name: "broken", id: nil)])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
     private func makeEighteenHoleCourse(id: UUID, names: [String]) -> Course {
         var course = makeCourse(id: id)
         course.subCourses = names.map { name in
